@@ -50,6 +50,10 @@ def create_platform_provider(
                 from pixi.platform.telegram import TelegramProvider
 
                 return TelegramProvider(media_cache=media_cache)
+            case Platform.TELEGRAM_WEBHOOK:
+                from pixi.platform.telegram_webhook import TelegramWebhookProvider
+
+                return TelegramWebhookProvider(media_cache=media_cache)
             case _:
                 raise RuntimeError(f"PlatformProvider unknown platform {platform}.")
     except ImportError as error:
@@ -291,7 +295,7 @@ def create_bot(
         if platform == Platform.DISCORD:
             bot.register_tool(FetchChannelHistoryTool())
 
-    if platform == Platform.TELEGRAM:
+    if platform in (Platform.TELEGRAM, Platform.TELEGRAM_WEBHOOK):
 
         async def start_command(message: PlatformMessage):
             await message.send("Hiiiii, how's it going?")

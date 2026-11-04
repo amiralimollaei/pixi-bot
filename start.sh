@@ -10,7 +10,7 @@ if [[ -f .env ]]; then
 fi
 
 args=(
-    --platform "${PIXI_PLATFORM:?Set PIXI_PLATFORM to telegram or discord}"
+    --platform "${PIXI_PLATFORM:?Set PIXI_PLATFORM to telegram, telegram-webhook, or discord}"
     --tool-logging
     --wiki-search
     --gif-search

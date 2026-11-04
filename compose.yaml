@@ -3,7 +3,7 @@ services:
     build:
       context: .
       args:
-        PIXI_EXTRAS: ${PIXI_EXTRAS-telegram discord media kiwix sql redis}
+        PIXI_EXTRAS: ${PIXI_EXTRAS-telegram telegram-webhook discord media kiwix sql redis}
     env_file:
       - .env
     container_name: pixi-bot
@@ -18,6 +18,20 @@ services:
       - .env
     environment:
       PIXI_PLATFORM: telegram
+
+  telegram-webhook:
+    profiles: ["telegram-webhook"]
+    build:
+      context: .
+      args:
+        PIXI_EXTRAS: telegram-webhook kiwix sql redis
+    env_file:
+      - .env
+    environment:
+      PIXI_PLATFORM: telegram-webhook
+      PORT: ${PORT:-8080}
+    ports:
+      - "${PORT:-8080}:${PORT:-8080}"
 
   discord:
     profiles: ["discord"]

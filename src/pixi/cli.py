@@ -31,7 +31,7 @@ def build_parser():
         "--platform",
         "-p",
         type=str,
-        choices=[p.name.lower() for p in Platform],
+        choices=[p.value for p in Platform],
         required=True,
         help="Platform to run the bot on.",
     )
@@ -577,7 +577,7 @@ def resolve_configuration(args):
             environment_filter = IdFilter.blacklist(args.environment_ids)
 
     return {
-        "platform": Platform[args.platform.upper()],
+        "platform": Platform(args.platform),
         "auth": auth,
         "model": model,
         "helper_model": helper_model,

@@ -7,7 +7,7 @@ RUN apt-get update \
 # Install uv for dependency setup and the shared launcher.
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
-ARG PIXI_EXTRAS="telegram discord media kiwix sql redis"
+ARG PIXI_EXTRAS="telegram telegram-webhook discord media kiwix sql redis"
 ENV UV_NO_DEV=1
 
 WORKDIR /app

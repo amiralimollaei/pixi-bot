@@ -13,7 +13,7 @@ search wikis and documentation that you import.
 
 ## Features
 
-- **Discord and Telegram:** Run a bot on either platform, or use separate processes for both.
+- **Discord and Telegram:** Choose Discord, Telegram long polling, or [Telegram webhook delivery](#telegram-webhook-delivery); run separate processes for different bot accounts.
 - **Customizable persona:** Edit files that describe the bot's personality, instructions, and examples.
 - **Tool calling:** Let compatible models search external APIs and imported documentation.
 - **Media support:** Process images and audio using FFmpeg or PyAV; the selected model must support the media you send.
@@ -67,7 +67,8 @@ For a source checkout, `uv sync --all-extras` installs every extra.
 
 | Extra | Purpose |
 | --- | --- |
-| `telegram` | Telegram platform integration; install this or `discord` to run a bot |
+| `telegram` | Telegram delivery through long polling |
+| `telegram-webhook` | Telegram delivery through an authenticated HTTP webhook server |
 | `discord` | Discord platform integration |
 | `media` | PyAV image/audio processing when the FFmpeg executable is unavailable |
 | `sql` | SQL message, cache, and knowledge storage |
@@ -115,6 +116,60 @@ For local models and optional helper or embedding models, see [CLI Usage](#cli-u
 For containers, use [Docker and Compose](#docker-and-compose). For Railway hosting,
 see [DEPLOYMENT.md](DEPLOYMENT.md).
 
+### Telegram webhook delivery
+
+The `telegram-webhook` platform target receives messages as HTTPS requests from
+Telegram. This is useful on hosts that stop idle services and wake them when an
+HTTP request arrives. The `telegram` target receives messages through long
+polling and needs a continuously running process.
+
+Install the webhook extra:
+
+```sh
+uv sync --extra telegram-webhook
+# For a pip installation: pip install 'pixi-bot[telegram-webhook]'
+```
+
+Configure `.env` with your bot token, model credentials, and webhook settings:
+
+```dotenv
+TELEGRAM_BOT_TOKEN=your-telegram-token
+OPENAI_API_KEY=your-api-key
+TELEGRAM_WEBHOOK_URL=https://your-public-host.example/telegram/webhook
+TELEGRAM_WEBHOOK_SECRET=replace-with-a-random-secret
+PORT=8080
+```
+
+Generate a secret with `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
+The secret must contain 1–256 letters, digits, underscores, or hyphens. Keep it
+private; Telegram sends it in the `X-Telegram-Bot-Api-Secret-Token` header.
+Requests without the correct secret receive HTTP 403.
+
+```sh
+pixi-cli -p telegram-webhook --model YOUR_MODEL
+```
+
+Pixi binds plain HTTP on `0.0.0.0:$PORT` (default `8080`). Your hosting service or
+reverse proxy must terminate HTTPS and forward the URL's path and secret header
+to that port. `TELEGRAM_WEBHOOK_URL` must be the complete public HTTPS URL,
+without credentials, a query string, or a fragment. For local development, use an
+HTTPS tunnel that forwards to the local port.
+
+Pixi registers the webhook at startup, requests message updates, and preserves
+pending updates on Telegram. Shutdown leaves the webhook registered so that the
+next message can reach a sleeping host. Run only one polling or webhook service
+per bot token. Both Telegram targets use the same message-history namespace when
+configured with the same storage and data directory.
+
+Webhook requests are acknowledged when the SDK queues them in memory, before
+the bot finishes processing them. That queue is not durable: termination can
+lose acknowledged work, and retried deliveries can be processed more than once.
+Schedules and other in-memory conversation settings also do not survive process
+termination. Host-managed sleep is appropriate only when these limitations are
+acceptable; it does not make scheduled actions wake a stopped service.
+See [Railway webhook deployment](DEPLOYMENT.md#telegram-webhooks-and-serverless-sleep)
+for domain, port, and sleep settings.
+
 ### Optional GIF search
 
 GIF search lets the model send a GIF chosen from a description. Configure a
@@ -143,9 +198,10 @@ for this server-side bot integration rather than assuming a key grants permissio
 The root `Dockerfile` installs all extras by default and uses `PIXI_PLATFORM` to
 choose a platform at runtime. Set the `PIXI_EXTRAS` build argument to a
 space-separated list of extras to install only what your deployment needs.
-The `telegram` and `discord` Compose services use this same Dockerfile with
-their platform's SDK plus the `kiwix`, `sql`, and `redis` extras. Every image
-includes FFmpeg; the default generic image also includes the `media` extra (PyAV).
+The `telegram`, `telegram-webhook`, and `discord` Compose services use this same
+Dockerfile with their target's SDK dependencies plus the `kiwix`, `sql`, and
+`redis` extras. Every image includes FFmpeg; the default generic image also
+includes the `media` extra (PyAV).
 
 For an API-backed bot, put these runtime settings in `.env`:
 
@@ -176,13 +232,17 @@ Or select the platform-specific Compose services:
 ```sh
 docker compose up --build telegram
 docker compose up --build discord
+docker compose up --build telegram-webhook
 # Run both as separate containers:
 docker compose up --build telegram discord
 ```
 
-`docker compose up --build` starts the `pixi` service. Set
-`PIXI_PLATFORM=telegram` or `discord` in `.env` to choose its platform.
-The platform-specific services set `PIXI_PLATFORM` automatically.
+`docker compose up --build` starts the `pixi` service. Set `PIXI_PLATFORM` to
+`telegram`, `telegram-webhook`, or `discord` in `.env` to choose its target.
+The platform-specific services set `PIXI_PLATFORM` automatically. For webhooks,
+configure the [webhook environment variables](#telegram-webhook-delivery) and
+forward public HTTPS traffic to the container's `PORT`; the `telegram-webhook`
+Compose service publishes that port on the host.
 `.env` and local virtual environments are excluded from image builds; inject
 secrets at runtime. `PIXI_EXTRA_ARGS` accepts whitespace-separated CLI arguments,
 not shell expressions or embedded quoting. Explicit command arguments can also
@@ -209,9 +269,9 @@ your local `.env`, along with credentials and storage flags, then run:
 docker compose up --build pixi
 ```
 
-Only the `pixi` service accepts configurable extras from `.env`. The `telegram`
-and `discord` services use fixed extras: their platform SDK plus `kiwix`, `sql`,
-and `redis`. Profiles are additive, not exclusive: use
+Only the `pixi` service accepts configurable extras from `.env`. The `telegram`,
+`telegram-webhook`, and `discord` services use fixed extras: their target's SDK
+dependencies plus `kiwix`, `sql`, and `redis`. Profiles are additive, not exclusive: use
 explicit service names rather than `docker compose --profile telegram up` if you
 want only one bot.
 
