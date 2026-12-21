@@ -313,6 +313,7 @@ class TelegramProvider(PlatformProvider):
             MessageHandler(
                 (
                     filters.TEXT
+                    | filters.PHOTO
                     | filters.VIDEO
                     | filters.AUDIO
                     | filters.Document.ALL
