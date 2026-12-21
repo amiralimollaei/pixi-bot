@@ -110,12 +110,17 @@ class TelegramMessage(PlatformMessage):
 
         supported_image_types = {"image/jpeg", "image/png", "image/webp"}
         attachments = []
-        # Telegram sends images as 'photo' (list of sizes) or as 'document' (if sent as file)
+        # Telegram sends images as 'photo' (list of sizes), 'document' (if sent as file),
+        # or as a 'sticker' (WebP/GIF, which ffmpeg converts to JPEG like any other input).
         image_bytes = None
         if origin.photo:
             # Get the highest resolution photo
             photo = origin.photo[-1]
             file = await photo.get_file()
+            image_bytes = await file.download_as_bytearray()
+        elif origin.sticker is not None:
+            # Stickers are WebP/GIF; download the highest resolution file.
+            file = await origin.sticker.get_file()
             image_bytes = await file.download_as_bytearray()
         elif (
             origin.document
@@ -306,7 +311,13 @@ class TelegramProvider(PlatformProvider):
         # shadow commands registered later by bootstrap or addons.
         self.application.add_handler(
             MessageHandler(
-                (filters.TEXT | filters.VIDEO | filters.AUDIO | filters.Document.ALL)
+                (
+                    filters.TEXT
+                    | filters.VIDEO
+                    | filters.AUDIO
+                    | filters.Document.ALL
+                    | filters.Sticker.ALL
+                )
                 & ~filters.COMMAND,
                 callback=on_message,
             )
@@ -391,6 +402,10 @@ class TelegramProvider(PlatformProvider):
 
     def is_bot_mentioned(self, message: PlatformMessage) -> bool:
         assert isinstance(message, TelegramMessage)
+        # Sticker-only messages have no text to mention the bot; treat them as a
+        # trigger so the model sees the sticker as an image (see fetch_images).
+        if message.origin.sticker is not None:
+            return True
         reply_message = message.origin.reply_to_message
         if (
             reply_message is not None
