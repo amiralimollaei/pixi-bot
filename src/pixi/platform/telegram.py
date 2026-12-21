@@ -402,10 +402,8 @@ class TelegramProvider(PlatformProvider):
 
     def is_bot_mentioned(self, message: PlatformMessage) -> bool:
         assert isinstance(message, TelegramMessage)
-        # Sticker-only messages have no text to mention the bot; treat them as a
-        # trigger so the model sees the sticker as an image (see fetch_images).
-        if message.origin.sticker is not None:
-            return True
+        # Only replying to the bot's own message triggers a response (a sticker
+        # sent as a reply to the bot, or a text mention). Bare stickers do not.
         reply_message = message.origin.reply_to_message
         if (
             reply_message is not None
