@@ -291,7 +291,8 @@ class TelegramProvider(PlatformProvider):
                 return
             message = TelegramMessage.from_origin(message, media_cache=self.media_cache)
             if message is not None:
-                # Observed-topic fallback: real service-message names win over this.
+                # https://github.com/python-telegram-bot/python-telegram-bot/discussions/4223
+                # there's no API to get a list of all the topics in a forum, we have to track them
                 if (
                     message.origin.is_topic_message
                     and message.origin.message_thread_id is not None
@@ -374,8 +375,7 @@ class TelegramProvider(PlatformProvider):
             "name": message.environment.chat_title,
             "is_forum": True,
             "topics": [
-                {"name": name, "thread_id": tid}
-                for tid, name in sorted(topics.items())
+                {"name": name, "thread_id": tid} for tid, name in sorted(topics.items())
             ],
         }
 
