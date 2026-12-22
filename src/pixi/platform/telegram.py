@@ -42,6 +42,7 @@ class TelegramMessage(PlatformMessage):
         assert user is not None
         content = message.text_markdown_v2 or message.caption_markdown_v2
         chat = message.chat
+        is_forum = bool(getattr(chat, "is_forum", False))
         chat_type = chat_type = ChatType.UNKNOWN
         match chat.type:
             case TChatType.PRIVATE:
@@ -66,17 +67,26 @@ class TelegramMessage(PlatformMessage):
                 chat_id=chat.id,
                 chat_title=chat.title or "",
                 chat_type=chat_type,
-                forum_id=-1,
-                is_forum=False,
+                forum_id=chat.id if is_forum else -1,
+                is_forum=is_forum,
             ),
             platform=Platform.TELEGRAM,
             origin=message,
             media_cache=media_cache,
         )
 
+    @property
+    def reply_thread_id(self) -> int | None:
+        if self.origin.is_topic_message:
+            return self.origin.message_thread_id
+        return None
+
     async def send(self, content: str) -> "TelegramMessage":
         return self.from_origin(
-            await self.origin.chat.send_message(content), media_cache=self.media_cache
+            await self.origin.chat.send_message(
+                content, message_thread_id=self.reply_thread_id
+            ),
+            media_cache=self.media_cache,
         )
 
     async def edit(self, content: str) -> "TelegramMessage | None":
@@ -89,7 +99,9 @@ class TelegramMessage(PlatformMessage):
         await self.origin.delete()
 
     async def typing(self):
-        await self.origin.chat.send_chat_action(ChatAction.TYPING)
+        await self.origin.chat.send_chat_action(
+            ChatAction.TYPING, message_thread_id=self.reply_thread_id
+        )
 
     async def fetch_images(self) -> list[bytes]:
         if self.media_cache is None:
@@ -98,12 +110,17 @@ class TelegramMessage(PlatformMessage):
 
         supported_image_types = {"image/jpeg", "image/png", "image/webp"}
         attachments = []
-        # Telegram sends images as 'photo' (list of sizes) or as 'document' (if sent as file)
+        # Telegram sends images as 'photo' (list of sizes), 'document' (if sent as file),
+        # or as a 'sticker' (WebP/GIF, which ffmpeg converts to JPEG like any other input).
         image_bytes = None
         if origin.photo:
             # Get the highest resolution photo
             photo = origin.photo[-1]
             file = await photo.get_file()
+            image_bytes = await file.download_as_bytearray()
+        elif origin.sticker is not None:
+            # Stickers are WebP/GIF; download the highest resolution file.
+            file = await origin.sticker.get_file()
             image_bytes = await file.download_as_bytearray()
         elif (
             origin.document
@@ -183,6 +200,7 @@ class TelegramMessage(PlatformMessage):
                         document=f,
                         filename=filename,
                         caption=caption,
+                        message_thread_id=self.reply_thread_id,
                         read_timeout=30,
                         write_timeout=600,
                     )
@@ -222,10 +240,13 @@ class TelegramProvider(PlatformProvider):
         )
         self.application = application
         self.known_chats: set[int] = set()
+        # forum_chat_id -> {topic_thread_id: topic_name}
+        self.forum_topics: dict[int, dict[int, str]] = {}
 
     async def start_async(self):
         """Start the Telegram bot asynchronously."""
         await self.application.initialize()
+        self._register_forum_topic_tracking()
         await self.application.start()
 
         updater = self.application.updater
@@ -265,10 +286,23 @@ class TelegramProvider(PlatformProvider):
         ):
             if update.effective_chat:
                 self.known_chats.add(update.effective_chat.id)
-            message = update.message
-            assert message is not None
+            message = update.effective_message
+            if message is None or message.from_user is None:
+                return
             message = TelegramMessage.from_origin(message, media_cache=self.media_cache)
             if message is not None:
+                # https://github.com/python-telegram-bot/python-telegram-bot/discussions/4223
+                # there's no API to get a list of all the topics in a forum, we have to track them
+                if (
+                    message.origin.is_topic_message
+                    and message.origin.message_thread_id is not None
+                ):
+                    self.forum_topics.setdefault(
+                        message.environment.chat_id, {}
+                    ).setdefault(
+                        message.origin.message_thread_id,
+                        f"Topic #{message.origin.message_thread_id}",
+                    )
                 if asyncio.iscoroutinefunction(function):
                     return await function(message)
                 else:
@@ -278,7 +312,14 @@ class TelegramProvider(PlatformProvider):
         # shadow commands registered later by bootstrap or addons.
         self.application.add_handler(
             MessageHandler(
-                (filters.TEXT | filters.VIDEO | filters.AUDIO | filters.Document.ALL)
+                (
+                    filters.TEXT
+                    | filters.PHOTO
+                    | filters.VIDEO
+                    | filters.AUDIO
+                    | filters.Document.ALL
+                    | filters.Sticker.ALL
+                )
                 & ~filters.COMMAND,
                 callback=on_message,
             )
@@ -290,8 +331,9 @@ class TelegramProvider(PlatformProvider):
         async def slash_command(
             update: telegram.Update, context: ContextTypes.DEFAULT_TYPE
         ):
-            message = update.message
-            assert message is not None
+            message = update.effective_message
+            if message is None or message.from_user is None:
+                return
             message = TelegramMessage.from_origin(message, media_cache=self.media_cache)
             if message is not None:
                 if asyncio.iscoroutinefunction(function):
@@ -301,11 +343,54 @@ class TelegramProvider(PlatformProvider):
 
         self.application.add_handler(CommandHandler(name, slash_command))
 
+    def _register_forum_topic_tracking(self):
+        async def on_forum_topic(
+            update: telegram.Update, context: ContextTypes.DEFAULT_TYPE
+        ):
+            message = update.effective_message
+            if message is None or message.chat_id is None:
+                return
+            forum_chat_id = message.chat_id
+            thread_id = message.message_thread_id
+            if thread_id is None:
+                return
+            if message.forum_topic_created is not None:
+                self.forum_topics.setdefault(forum_chat_id, {}).setdefault(
+                    thread_id, message.forum_topic_created.name
+                )
+            elif message.forum_topic_edited is not None:
+                if message.forum_topic_edited.name is not None:
+                    self.forum_topics.setdefault(forum_chat_id, {}).setdefault(
+                        thread_id, message.forum_topic_edited.name
+                    )
+
+        self.application.add_handler(MessageHandler(filters.ALL, on_forum_topic))
+
     def get_guild_info(self, message: PlatformMessage) -> dict:
-        return dict()
+        assert isinstance(message, TelegramMessage)
+        if not message.environment.is_forum:
+            return dict()
+        topics = self.forum_topics.get(message.environment.chat_id, {})
+        return {
+            "name": message.environment.chat_title,
+            "is_forum": True,
+            "topics": [
+                {"name": name, "thread_id": tid} for tid, name in sorted(topics.items())
+            ],
+        }
 
     def get_thread_info(self, message: PlatformMessage) -> dict:
-        return dict()
+        assert isinstance(message, TelegramMessage)
+        if not message.origin.is_topic_message:
+            return dict()
+        thread_id = message.origin.message_thread_id
+        if thread_id is None:
+            return dict()
+        topics = self.forum_topics.get(message.environment.chat_id, {})
+        return {
+            "name": topics.get(thread_id, f"Topic #{thread_id}"),
+            "thread_id": thread_id,
+        }
 
     def can_read_history(self, chat_id: int) -> bool:
         return True
@@ -318,6 +403,8 @@ class TelegramProvider(PlatformProvider):
 
     def is_bot_mentioned(self, message: PlatformMessage) -> bool:
         assert isinstance(message, TelegramMessage)
+        # Only replying to the bot's own message triggers a response (a sticker
+        # sent as a reply to the bot, or a text mention). Bare stickers do not.
         reply_message = message.origin.reply_to_message
         if (
             reply_message is not None

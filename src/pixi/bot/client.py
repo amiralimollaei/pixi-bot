@@ -36,7 +36,7 @@ SUMMON_KEYWORDS = ["pixi", "پیکسی"]
 def remove_prefixes(text: str):
     text = text.strip()
     for keyword in SUMMON_KEYWORDS:
-        for i in range(len(keyword) - 1):
+        for i in range(len(keyword)):
             text = text.removeprefix("!" + keyword[: len(keyword) - i])
     return text
 
@@ -339,13 +339,19 @@ class PixiClient:
             message_text = ""
 
         # check if the message contains a summon word or a prefixed command
+        # Accept every non-empty prefix of a summon keyword ("!p", "!pi", ...,
+        # "!pixi") so short forms like "!p" trigger, matching remove_prefixes.
         is_keyword_present = False
         for keyword in SUMMON_KEYWORDS:
             if keyword in message_text.lower():
                 is_keyword_present = True
                 break
-        is_prefixed = message_text.lower().startswith(
-            tuple(["!" + k for k in SUMMON_KEYWORDS])
+        is_prefixed = message_text.strip().lower().startswith(
+            tuple(
+                "!" + keyword[:i]
+                for keyword in SUMMON_KEYWORDS
+                for i in range(1, len(keyword) + 1)
+            )
         )
 
         return is_prefixed or is_keyword_present
