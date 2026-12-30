@@ -10,7 +10,7 @@ from discord import app_commands
 
 from pixi.caching import MediaCacheProvider, UnsupportedMediaException
 from pixi.interfaces.platform import PlatformMessage, PlatformProvider
-from pixi.model.enums import ChatType, Platform
+from pixi.model.enums import ChannelType, Platform
 from pixi.model.platform import PlatformEnvironment, PlatformMessageAuthor
 
 SUPPORTED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
@@ -31,45 +31,45 @@ class DiscordMessage(PlatformMessage):
     author: PlatformMessageAuthor
     id: int
     environment: PlatformEnvironment
-    platform: Platform
     origin: discord.Message | discord.Interaction
-    media_cache: MediaCacheProvider | None = None
+    is_bot_mentioned: bool
+
+    provider: "DiscordProvider"
+    platform: Platform = Platform.DISCORD
 
     @classmethod
-    def from_origin(
-        cls,
-        message: discord.Message | discord.Interaction,
-        *,
-        media_cache: MediaCacheProvider | None = None,
+    def from_platform(
+        cls, origin: discord.Message | discord.Interaction, provider: "DiscordProvider"
     ) -> "DiscordMessage":
         user = None
         content = ""
-        if isinstance(message, discord.Message):
-            user = message.author
-            content = message.content if message.content else ""
-        elif isinstance(message, discord.Interaction):
-            user = message.user
+        if isinstance(origin, discord.Message):
+            user = origin.author
+            content = origin.content if origin.content else ""
+        elif isinstance(origin, discord.Interaction):
+            user = origin.user
         assert user is not None
-        channel = message.channel
+        channel = origin.channel
         chat_title = ""
         if channel and hasattr(channel, "name"):
             chat_title = channel.name or ""  # pyright: ignore[reportAttributeAccessIssue]
-        chat_type = ChatType.UNKNOWN
+        chat_type = ChannelType.UNKNOWN
         match channel.type if channel else None:
             case discord.ChannelType.private:
-                chat_type = ChatType.PRIVATE
+                chat_type = ChannelType.PRIVATE
             case discord.ChannelType.group:
-                chat_type = ChatType.GROUP
+                chat_type = ChannelType.GROUP
             case discord.ChannelType.text:
-                chat_type = ChatType.TEXT
+                chat_type = ChannelType.TEXT
 
         environment = PlatformEnvironment(
-            chat_id=channel.id if channel else -1,
-            chat_title=chat_title,
-            chat_type=chat_type,
-            forum_id=message.guild.id if message.guild else -1,
-            is_forum=message.guild is not None,
+            channel_id=channel.id if channel else -1,
+            channel_name=chat_title,
+            channel_type=chat_type,
+            forum_id=origin.guild.id if origin.guild else -1,
+            is_forum=origin.guild is not None,
         )
+        bot_id = provider.bot.user.id if provider.bot.user else None
         return DiscordMessage(
             content=content,
             author=PlatformMessageAuthor(
@@ -78,36 +78,37 @@ class DiscordMessage(PlatformMessage):
                 last_name="",
                 display_name=user.display_name,
                 mention=user.mention,
+                is_self=user.id == bot_id,
             ),
-            id=message.id,
+            id=origin.id,
             environment=environment,
-            platform=Platform.DISCORD,
-            origin=message,
-            media_cache=media_cache,
+            origin=origin,
+            is_bot_mentioned=provider._is_bot_mentioned(origin),
+            provider=provider,
         )
 
     async def send(self, content: str) -> "DiscordMessage":
         if isinstance(self.origin, discord.Message):
-            return self.from_origin(
-                await self.origin.channel.send(content), media_cache=self.media_cache
+            return self.from_platform(
+                await self.origin.channel.send(content), provider=self.provider
             )
         elif isinstance(self.origin, discord.Interaction):
             await self.origin.response.send_message(content)
-            return self.from_origin(
-                await self.origin.original_response(), media_cache=self.media_cache
+            return self.from_platform(
+                await self.origin.original_response(), provider=self.provider
             )
         else:
             raise TypeError(f"unknown origin of type {type(self.origin)}")
 
     async def edit(self, content: str) -> "DiscordMessage":
         if isinstance(self.origin, discord.Message):
-            return self.from_origin(
-                await self.origin.edit(content=content), media_cache=self.media_cache
+            return self.from_platform(
+                await self.origin.edit(content=content), provider=self.provider
             )
         elif isinstance(self.origin, discord.Interaction):
             await self.origin.response.edit_message(content=content)
-            return self.from_origin(
-                await self.origin.original_response(), media_cache=self.media_cache
+            return self.from_platform(
+                await self.origin.original_response(), provider=self.provider
             )
         else:
             raise TypeError(f"unknown origin of type {type(self.origin)}")
@@ -127,7 +128,9 @@ class DiscordMessage(PlatformMessage):
             await channel.typing()  # pyright: ignore[reportAttributeAccessIssue]
 
     async def has_media(self) -> bool:
-        if self.media_cache is None or isinstance(self.origin, discord.Interaction):
+        if self.provider.media_cache is None or isinstance(
+            self.origin, discord.Interaction
+        ):
             return False
 
         for attachment in self.origin.attachments:
@@ -139,26 +142,30 @@ class DiscordMessage(PlatformMessage):
         return False
 
     async def fetch_images(self) -> list[bytes]:
-        if self.media_cache is None or isinstance(self.origin, discord.Interaction):
+        if self.provider.media_cache is None or isinstance(
+            self.origin, discord.Interaction
+        ):
             return []
 
         attachments = []
         for attachment in self.origin.attachments:
             if attachment.content_type in SUPPORTED_IMAGE_TYPES:
                 attachments.append(
-                    self.media_cache.cache_image(await attachment.read())
+                    self.provider.media_cache.cache_image(await attachment.read())
                 )
         return attachments
 
     async def fetch_audio(self) -> list[bytes]:
-        if self.media_cache is None or isinstance(self.origin, discord.Interaction):
+        if self.provider.media_cache is None or isinstance(
+            self.origin, discord.Interaction
+        ):
             return []
 
         attachments = []
         for attachment in self.origin.attachments:
             if attachment.content_type in SUPPORTED_AUDIO_TYPES:
                 attachments.append(
-                    self.media_cache.cache_audio(await attachment.read())
+                    self.provider.media_cache.cache_audio(await attachment.read())
                 )
         return attachments
 
@@ -170,14 +177,11 @@ class DiscordMessage(PlatformMessage):
         if ref is None:
             return
         if ref.cached_message:
-            return DiscordMessage.from_origin(
-                ref.cached_message, media_cache=self.media_cache
-            )
+            return self.from_platform(ref.cached_message, provider=self.provider)
         if ref.message_id is None:
             return
-        return DiscordMessage.from_origin(
-            await origin.channel.fetch_message(ref.message_id),
-            media_cache=self.media_cache,
+        return self.from_platform(
+            await origin.channel.fetch_message(ref.message_id), provider=self.provider
         )
 
     async def add_reaction(self, emoji: str):
@@ -208,73 +212,8 @@ class DiscordMessage(PlatformMessage):
         except Exception:
             logging.exception("unknown error while sending a file")
 
-
-class DiscordProvider(PlatformProvider):
-    def __init__(self, *, media_cache: MediaCacheProvider | None = None):
-        self.media_cache = media_cache
-        self.logger = logging.getLogger(self.__class__.__name__)
-
-        self.platform = Platform.DISCORD
-
-        self.token = os.getenv("DISCORD_BOT_TOKEN")
-        if self.token is None:
-            raise RuntimeError(
-                "DISCORD_BOT_TOKEN environment variable is not set, unable to initialize discord bot."
-            )
-
-        class DiscordClient(discord.Client):
-            def __init__(self, *args, **kwargs):
-                intents = discord.Intents.default()
-                intents.message_content = True
-                intents.members = True
-                super().__init__(intents=intents, *args, **kwargs)
-                self.tree = app_commands.CommandTree(self)
-
-            async def setup_hook(self):
-                await self.tree.sync()
-
-        self.bot = DiscordClient()
-
-    async def start_async(self):
-        """Start the Discord bot asynchronously."""
-        assert self.token
-        await self.bot.start(self.token)
-
-    async def close_async(self):
-        """Close the Discord bot asynchronously."""
-        await self.bot.close()
-
-    async def wait_until_ready(self):
-        """Wait until the bot is fully connected and ready."""
-        await self.bot.wait_until_ready()
-
-    def run(self):
-        """Run the Discord bot (blocking)."""
-        assert self.token
-        self.bot.run(self.token, log_handler=None)
-
-    def register_on_message_event(self, function: Callable[[DiscordMessage], Any]):
-        @self.bot.event
-        async def on_message(message):
-            message = DiscordMessage.from_origin(message, media_cache=self.media_cache)
-            if asyncio.iscoroutinefunction(function):
-                return await function(message)
-            else:
-                return function(message)
-
-    def register_slash_command(
-        self, name: str, function: Callable, description: str | None = None
-    ):
-        @self.bot.tree.command(name=name, description=description)  # pyright: ignore[reportArgumentType]
-        async def slash_command(interaction: discord.Interaction):
-            message = DiscordMessage.from_origin(
-                interaction, media_cache=self.media_cache
-            )
-            await function(message)
-
-    def get_guild_info(self, message: PlatformMessage) -> dict:
-        assert isinstance(message, DiscordMessage)
-        guild: discord.Guild | None = message.origin.guild
+    async def get_forum_info(self) -> dict:
+        guild: discord.Guild | None = self.origin.guild
         if guild is None:
             return dict()
         return {
@@ -338,9 +277,8 @@ class DiscordProvider(PlatformProvider):
             ],
         }
 
-    def get_thread_info(self, message: PlatformMessage) -> dict:
-        assert isinstance(message, DiscordMessage)
-        origin: discord.Message | discord.Interaction = message.origin
+    async def get_thread_info(self) -> dict:
+        origin: discord.Message | discord.Interaction = self.origin
         if isinstance(origin, discord.Interaction):
             return dict()
         thread: discord.Thread | None = origin.thread
@@ -357,7 +295,69 @@ class DiscordProvider(PlatformProvider):
             ],
         }
 
-    def can_read_history(self, chat_id: int) -> bool:
+
+class DiscordProvider(PlatformProvider):
+    def __init__(self, *, media_cache: MediaCacheProvider | None = None):
+        self.media_cache = media_cache
+        self.logger = logging.getLogger(self.__class__.__name__)
+
+        self.platform = Platform.DISCORD
+
+        self.token = os.getenv("DISCORD_BOT_TOKEN")
+        if self.token is None:
+            raise RuntimeError(
+                "DISCORD_BOT_TOKEN environment variable is not set, unable to initialize discord bot."
+            )
+
+        class DiscordClient(discord.Client):
+            def __init__(self, *args, **kwargs):
+                intents = discord.Intents.default()
+                intents.message_content = True
+                intents.members = True
+                super().__init__(intents=intents, *args, **kwargs)
+                self.tree = app_commands.CommandTree(self)
+
+            async def setup_hook(self):
+                await self.tree.sync()
+
+        self.bot = DiscordClient()
+
+    async def start_async(self):
+        """Start the Discord bot asynchronously."""
+        assert self.token
+        await self.bot.start(self.token)
+
+    async def close_async(self):
+        """Close the Discord bot asynchronously."""
+        await self.bot.close()
+
+    async def wait_until_ready(self):
+        """Wait until the bot is fully connected and ready."""
+        await self.bot.wait_until_ready()
+
+    def run(self):
+        """Run the Discord bot (blocking)."""
+        assert self.token
+        self.bot.run(self.token, log_handler=None)
+
+    def register_on_message_event(self, function: Callable[[DiscordMessage], Any]):
+        @self.bot.event
+        async def on_message(message):
+            message = DiscordMessage.from_platform(message, provider=self)
+            if asyncio.iscoroutinefunction(function):
+                return await function(message)
+            else:
+                return function(message)
+
+    def register_slash_command(
+        self, name: str, function: Callable, description: str | None = None
+    ):
+        @self.bot.tree.command(name=name, description=description)  # pyright: ignore[reportArgumentType]
+        async def slash_command(interaction: discord.Interaction):
+            message = DiscordMessage.from_platform(interaction, provider=self)
+            await function(message)
+
+    async def can_read_history(self, chat_id: int) -> bool:
         channel = self.bot.get_channel(chat_id)
         # Check if the bot can read message history in the channel
         if (
@@ -372,15 +372,7 @@ class DiscordProvider(PlatformProvider):
                 return False
         return True
 
-    def is_message_from_the_bot(self, message: PlatformMessage) -> bool:
-        assert isinstance(message, DiscordMessage)
-        bot_user = self.bot.user
-        assert bot_user is not None, "bot_user is None"
-        return message.author.id == bot_user.id
-
-    def is_bot_mentioned(self, message: PlatformMessage) -> bool:
-        assert isinstance(message, DiscordMessage)
-        origin: discord.Message | discord.Interaction = message.origin
+    def _is_bot_mentioned(self, origin: discord.Message | discord.Interaction) -> bool:
         if isinstance(origin, discord.Interaction):
             return False
         bot_user = self.bot.user
@@ -458,7 +450,7 @@ class DiscordProvider(PlatformProvider):
         messages = []
         # TODO: check channel type
         async for message in channel.history(limit=int(n)):  # type: ignore
-            message = DiscordMessage.from_origin(message, media_cache=self.media_cache)
+            message = DiscordMessage.from_platform(message, provider=self)
             messages.append(
                 dict(
                     from_user=message.author.display_name or "unknown",

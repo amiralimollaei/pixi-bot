@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from pixi.model.enums import ChatType
+from pixi.model.enums import ChannelType
 
 
 @dataclass(frozen=True)
@@ -10,12 +10,13 @@ class PlatformMessageAuthor:
     last_name: str
     display_name: str
     mention: str
+    is_self: bool
 
 
 @dataclass(frozen=True)
 class PlatformEnvironment:
-    chat_id: int
-    chat_title: str
-    chat_type: ChatType
+    channel_id: int
+    channel_name: str
+    channel_type: ChannelType
     forum_id: int
     is_forum: bool

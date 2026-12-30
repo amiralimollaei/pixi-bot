@@ -1,6 +1,6 @@
 from typing import Callable, Protocol
 
-from pixi.model.enums import ChatType, Platform
+from pixi.model.enums import ChannelType, Platform
 from pixi.model.platform import PlatformEnvironment, PlatformMessageAuthor
 
 
@@ -11,6 +11,8 @@ class PlatformMessage(Protocol):
     author: PlatformMessageAuthor
     id: int
     environment: PlatformEnvironment
+    is_bot_mentioned: bool
+
     platform: Platform
 
     async def send(self, content: str) -> "PlatformMessage": ...
@@ -39,17 +41,18 @@ class PlatformMessage(Protocol):
     def environment_id(self) -> str:
         if self.environment.is_forum:
             return f"forum#{self.environment.forum_id}"
-        return f"chat#{self.environment.chat_id}"
+        return f"chat#{self.environment.channel_id}"
 
-    def get_chat_info(self) -> dict:
+    def get_channel_info(self) -> dict:
         return {
-            "type": self.environment.chat_type,
-            "name": self.environment.chat_title,
-            "id": self.environment.chat_id,
+            "type": self.environment.channel_type,
+            "name": self.environment.channel_name,
+            "id": self.environment.channel_id,
         }
 
-    def is_inside_dm(self) -> bool:
-        return self.environment.chat_type == ChatType.PRIVATE
+    async def get_forum_info(self) -> dict: ...
+
+    async def get_thread_info(self) -> dict: ...
 
 
 class PlatformProvider(Protocol):
@@ -73,23 +76,21 @@ class PlatformProvider(Protocol):
         self, name: str, function: Callable, description: str | None = None
     ) -> None: ...
 
-    def get_guild_info(self, message: PlatformMessage) -> dict: ...
-
-    def get_thread_info(self, message: PlatformMessage) -> dict: ...
-
-    def get_realtime_data(self, message: PlatformMessage) -> dict:
-        data = dict(platform=self.platform, chat_info=message.get_chat_info())
-        if guild_info := self.get_guild_info(message):
+    async def get_realtime_data(self, message: PlatformMessage) -> dict:
+        data = dict(platform=self.platform, chat_info=message.get_channel_info())
+        if guild_info := await message.get_forum_info():
             data["guild_info"] = guild_info
-        if thread_info := self.get_thread_info(message):
+        if thread_info := await message.get_thread_info():
             data["thread_info"] = thread_info
         return data
 
-    def can_read_history(self, chat_id: int) -> bool: ...
+    async def can_read_history(self, chat_id: int) -> bool: ...
 
-    def is_message_from_the_bot(self, message: PlatformMessage) -> bool: ...
+    def is_message_from_the_bot(self, message: PlatformMessage) -> bool:
+        return message.author.is_self
 
-    def is_bot_mentioned(self, message: PlatformMessage) -> bool: ...
+    def is_bot_mentioned(self, message: PlatformMessage) -> bool:
+        return message.is_bot_mentioned
 
     async def is_dm_or_admin(self, message: PlatformMessage) -> bool: ...
 

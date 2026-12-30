@@ -23,7 +23,7 @@ from pixi.model.config import (
     OpenAIEmbeddingModelConfig,
     PixiFeatures,
 )
-from pixi.model.enums import ChatRole
+from pixi.model.enums import ChannelType, ChatRole
 
 # constants
 
@@ -234,7 +234,7 @@ class PixiClient:
             return False, True
         message = platform_message
 
-        channel_id = message.environment.chat_id
+        channel_id = message.environment.channel_id
 
         cancelled = False
         try:
@@ -333,7 +333,10 @@ class PixiClient:
             )
             return False
 
-        if self.platform_provider.is_bot_mentioned(message) or message.is_inside_dm():
+        if (
+            self.platform_provider.is_bot_mentioned(message)
+            or message.environment.channel_type == ChannelType.PRIVATE
+        ):
             return True
 
         message_text = message.content
@@ -509,13 +512,15 @@ class PixiClient:
 
             def rearrage_predicate(msg: ChatMessage):
                 msg_channel_id = msg.channel_id
-                current_channel_id = message.environment.chat_id
+                current_channel_id = message.environment.channel_id
 
                 if msg_channel_id is None or current_channel_id is None:
                     return False
                 return msg_channel_id == current_channel_id
 
-            instance.update_realtime(self.platform_provider.get_realtime_data(message))
+            instance.update_realtime(
+                await self.platform_provider.get_realtime_data(message)
+            )
             instance.set_rearrange_predicate(rearrage_predicate)
 
             # convert everything into `ChatMessage`
@@ -527,7 +532,7 @@ class PixiClient:
                 metadata=metadata,
                 image_hashes=reply_images + own_images,
                 audio_hashes=reply_audios + own_audios,
-                channel_id=message.environment.chat_id,
+                channel_id=message.environment.channel_id,
                 message_id=message.id,
             )
 

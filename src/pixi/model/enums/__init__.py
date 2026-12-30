@@ -6,6 +6,7 @@ from pixi.model.enums.messages import Messages
 class Platform(StrEnum):
     DISCORD = "discord"
     TELEGRAM = "telegram"
+    API = "api"
 
 
 class ChatRole(StrEnum):
@@ -15,7 +16,7 @@ class ChatRole(StrEnum):
     TOOL = "tool"
 
 
-class ChatType(StrEnum):
+class ChannelType(StrEnum):
     PRIVATE = "private"
     GROUP = "group"
     TEXT = "text"
