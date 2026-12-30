@@ -34,6 +34,8 @@ SUMMON_KEYWORDS = ["pixi", "پیکسی"]
 
 
 def remove_prefixes(text: str):
+    if not text:
+        return text
     text = text.strip()
     for keyword in SUMMON_KEYWORDS:
         for i in range(len(keyword)):
@@ -346,11 +348,15 @@ class PixiClient:
             if keyword in message_text.lower():
                 is_keyword_present = True
                 break
-        is_prefixed = message_text.strip().lower().startswith(
-            tuple(
-                "!" + keyword[:i]
-                for keyword in SUMMON_KEYWORDS
-                for i in range(1, len(keyword) + 1)
+        is_prefixed = (
+            message_text.strip()
+            .lower()
+            .startswith(
+                tuple(
+                    "!" + keyword[:i]
+                    for keyword in SUMMON_KEYWORDS
+                    for i in range(1, len(keyword) + 1)
+                )
             )
         )
 
@@ -358,57 +364,118 @@ class PixiClient:
 
     async def __add_reply_metadata(
         self, instance: AsyncChatbotInstance, metadata: dict, message: PlatformMessage
-    ):
+    ) -> tuple[list[bytes], list[bytes]]:
+        """Add reply metadata and return the reply reference's media.
+
+        Returns ``(image_hashes, audio_hashes)`` fetched from the message
+        that was replied to (the reply reference). Callers prepend these to
+        the current message's own attachments so the model can see the
+        referenced media. When no reply reference is processed, returns two
+        empty lists.
+        """
         # process reply reference
         reply_message = await message.fetch_reference()
-        if reply_message is not None and reply_message.content is not None:
-            reply_message_text = remove_prefixes(reply_message.content)
-            # if the reply is to the last message in the instance, we don't need to do anything.
-            reply_optimization = -1
-            last_message = instance.last_message
-            last_matches = (
-                last_message is not None
-                and last_message.content is not None
-                and reply_message_text in last_message.content
+        if reply_message is None:
+            return [], []
+
+        async def fetch_reply_media() -> tuple[list[bytes], list[bytes]]:
+            images = (
+                await reply_message.fetch_images()
+                if PixiFeatures.ImageSupport in self.features
+                else []
             )
-            if last_matches:
-                reply_optimization = 2
-            else:
-                with closing(instance.iter_messages(reverse=True)) as messages:
-                    if any(
-                        msg.content is not None and reply_message_text in msg.content
-                        for msg in messages
-                    ):
-                        reply_optimization = 1
-            if reply_optimization == 2:
-                # completely ignore reply context
+            audios = (
+                await reply_message.fetch_audio()
+                if PixiFeatures.AudioSupport in self.features
+                else []
+            )
+            if images or audios:
+                metadata["attachments"] = (
+                    f"the first {len(images) + len(audios)} attachments are from "
+                    "reply reference (the message that has been replied to)"
+                )
+            return images, audios
+
+        # id check: the replied-to message is recorded in this instance's
+        # history. The id check also works for media-only replies (images,
+        # stickers) that have no text content.
+        if instance.has_message_id(reply_message.id):
+            if instance.last_message_id() == reply_message.id:
+                # Reply to the last message in the instance: no need to add context.
                 self.logger.debug(
                     f"completely ignore reply context for {message.environment_id=}"
                 )
-            elif reply_message and self.platform_provider.is_message_from_the_bot(
-                reply_message
-            ):
-                if reply_optimization == 1:
-                    metadata["in_reply_to"] = {  # pyright: ignore[reportArgumentType]
-                        "from": "[YOU]",
-                        "partial_content": reply_message_text[:64],
-                    }
-                else:
-                    metadata["in_reply_to"] = {  # pyright: ignore[reportArgumentType]
-                        "from": "[YOU]",
-                        "message": reply_message_text,
-                    }
+                return [], []
+            reply_message_text = remove_prefixes(reply_message.content or "")
+            if self.platform_provider.is_message_from_the_bot(reply_message):
+                metadata["in_reply_to"] = {  # pyright: ignore[reportArgumentType]
+                    "from": "[YOU]",
+                    "partial_content": reply_message_text[:64],
+                }
             else:
-                if reply_optimization == 1:
-                    metadata["in_reply_to"] = {  # pyright: ignore[reportArgumentType]
-                        "from": asdict(reply_message.author),
-                        "partial_message": reply_message_text[:64],
-                    }
-                else:
-                    metadata["in_reply_to"] = {  # pyright: ignore[reportArgumentType]
-                        "from": asdict(reply_message.author),
-                        "message": reply_message_text,
-                    }
+                metadata["in_reply_to"] = {  # pyright: ignore[reportArgumentType]
+                    "from": asdict(reply_message.author),
+                    "partial_message": reply_message_text[:64],
+                }
+            return await fetch_reply_media()
+
+        # fallback: the id was not recorded, for example when resuming from a
+        # database written before message ids were tracked. Only process
+        # replies to messages that have text content, replies to media-only messages
+        # are ignored (legacy behavior)
+        reply_message_text = remove_prefixes(reply_message.content or "")
+        if not reply_message_text:
+            return [], []
+
+        # if the reply is to the last message in the instance, we don't need
+        # to do anything.
+        reply_optimization = -1
+        last_message = instance.last_message
+        last_matches = (
+            last_message is not None
+            and last_message.content is not None
+            and reply_message_text in last_message.content
+        )
+        if last_matches:
+            reply_optimization = 2
+        else:
+            with closing(instance.iter_messages(reverse=True)) as messages:
+                if any(
+                    msg.content is not None and reply_message_text in msg.content
+                    for msg in messages
+                ):
+                    reply_optimization = 1
+        if reply_optimization == 2:
+            # completely ignore reply context
+            self.logger.debug(
+                f"completely ignore reply context for {message.environment_id=}"
+            )
+            return [], []
+        elif reply_message and self.platform_provider.is_message_from_the_bot(
+            reply_message
+        ):
+            if reply_optimization == 1:
+                metadata["in_reply_to"] = {  # pyright: ignore[reportArgumentType]
+                    "from": "[YOU]",
+                    "partial_content": reply_message_text[:64],
+                }
+            else:
+                metadata["in_reply_to"] = {  # pyright: ignore[reportArgumentType]
+                    "from": "[YOU]",
+                    "message": reply_message_text,
+                }
+        else:
+            if reply_optimization == 1:
+                metadata["in_reply_to"] = {  # pyright: ignore[reportArgumentType]
+                    "from": asdict(reply_message.author),
+                    "partial_message": reply_message_text[:64],
+                }
+            else:
+                metadata["in_reply_to"] = {  # pyright: ignore[reportArgumentType]
+                    "from": asdict(reply_message.author),
+                    "message": reply_message_text,
+                }
+        return await fetch_reply_media()
 
     async def on_message(self, message: PlatformMessage):
         if not await self.should_respond(message):
@@ -425,7 +492,20 @@ class PixiClient:
 
         with instance.use():
             metadata = dict(from_user=asdict(message.author))
-            await self.__add_reply_metadata(instance, metadata, message)
+            reply_images, reply_audios = await self.__add_reply_metadata(
+                instance, metadata, message
+            )
+
+            own_images = (
+                await message.fetch_images()
+                if PixiFeatures.ImageSupport in self.features
+                else []
+            )
+            own_audios = (
+                await message.fetch_audio()
+                if PixiFeatures.AudioSupport in self.features
+                else []
+            )
 
             def rearrage_predicate(msg: ChatMessage):
                 msg_channel_id = msg.channel_id
@@ -439,17 +519,16 @@ class PixiClient:
             instance.set_rearrange_predicate(rearrage_predicate)
 
             # convert everything into `ChatMessage`
+            # NOTE: `ChatMessage` is what we store in our storage backend, not `PlatformMessage`
+            # NOTE: if something is not contained in `ChatMessage` is does not persist restarts!
             chat_message = ChatMessage(
                 role=ChatRole.USER,
                 content=message_text,
                 metadata=metadata,
-                image_hashes=await message.fetch_images()
-                if PixiFeatures.ImageSupport in self.features
-                else [],
-                audio_hashes=await message.fetch_audio()
-                if PixiFeatures.AudioSupport in self.features
-                else [],
+                image_hashes=reply_images + own_images,
+                audio_hashes=reply_audios + own_audios,
                 channel_id=message.environment.chat_id,
+                message_id=message.id,
             )
 
             await self.pixi_resp_retry(instance, chat_message, platform_message=message)

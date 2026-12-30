@@ -39,6 +39,12 @@ class ChatMessage:
     metadata: Optional[dict] = None
     timestamp: float = field(default_factory=time.time)
     channel_id: int | None = None
+    # Platform-native id of the incoming message this ChatMessage was built
+    # from (``PlatformMessage.id``), or None for assistant/system/tool
+    # messages and for histories restored from a database written before
+    # message ids were tracked. Used to recognize replies to messages that
+    # have no text content (images, stickers, other media).
+    message_id: Optional[int] = None
 
     def __post_init__(self):
         if not self.timestamp or self.timestamp <= 0:
@@ -56,6 +62,7 @@ class ChatMessage:
                 tool_calls=[x.to_dict() for x in self.tool_calls or []],
                 tool_call_id=self.tool_call_id,
                 channel_id=self.channel_id,
+                message_id=self.message_id,
             )
         )
 
@@ -71,4 +78,5 @@ class ChatMessage:
             tool_calls=[ToolCall.from_dict(d) for d in data.get("tool_calls", [])],
             tool_call_id=data.get("tool_call_id"),
             channel_id=data.get("channel_id"),
+            message_id=data.get("message_id"),
         )

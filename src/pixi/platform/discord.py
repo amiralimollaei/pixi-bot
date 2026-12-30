@@ -13,6 +13,17 @@ from pixi.interfaces.platform import PlatformMessage, PlatformProvider
 from pixi.model.enums import ChatType, Platform
 from pixi.model.platform import PlatformEnvironment, PlatformMessageAuthor
 
+SUPPORTED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
+
+SUPPORTED_AUDIO_TYPES = {
+    "audio/mp3",
+    "audio/aac",
+    "audio/ogg",
+    "audio/flac",
+    "audio/opus",
+    "audio/wav",
+}
+
 
 @dataclass(frozen=True)
 class DiscordMessage(PlatformMessage):
@@ -115,14 +126,25 @@ class DiscordMessage(PlatformMessage):
         if channel and hasattr(channel, "typing"):
             await channel.typing()  # pyright: ignore[reportAttributeAccessIssue]
 
+    async def has_media(self) -> bool:
+        if self.media_cache is None or isinstance(self.origin, discord.Interaction):
+            return False
+
+        for attachment in self.origin.attachments:
+            if attachment.content_type in (
+                SUPPORTED_IMAGE_TYPES | SUPPORTED_AUDIO_TYPES
+            ):
+                return True
+
+        return False
+
     async def fetch_images(self) -> list[bytes]:
         if self.media_cache is None or isinstance(self.origin, discord.Interaction):
             return []
 
-        supported_mime_types = {"image/jpeg", "image/png", "image/webp"}
         attachments = []
         for attachment in self.origin.attachments:
-            if attachment.content_type in supported_mime_types:
+            if attachment.content_type in SUPPORTED_IMAGE_TYPES:
                 attachments.append(
                     self.media_cache.cache_image(await attachment.read())
                 )
@@ -132,33 +154,9 @@ class DiscordMessage(PlatformMessage):
         if self.media_cache is None or isinstance(self.origin, discord.Interaction):
             return []
 
-        supported_mime_types = {
-            "audio/mp3",
-            "audio/aac",
-            "audio/ogg",
-            "audio/flac",
-            "audio/opus",
-        }
-        supported_extensions = {
-            ".mp3",
-            ".aac",
-            ".ogg",
-            ".flac",
-            ".opus",
-            ".wav",
-            ".webm",
-            ".m4a",
-        }
         attachments = []
         for attachment in self.origin.attachments:
-            mime = attachment.content_type
-            ext = (
-                attachment.filename.lower().rsplit(".", 1)[-1]
-                if "." in attachment.filename
-                else ""
-            )
-            ext = f".{ext}"
-            if (mime and mime in supported_mime_types) or (ext in supported_extensions):
+            if attachment.content_type in SUPPORTED_AUDIO_TYPES:
                 attachments.append(
                     self.media_cache.cache_audio(await attachment.read())
                 )

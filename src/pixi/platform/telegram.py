@@ -20,6 +20,17 @@ from pixi.interfaces.platform import PlatformMessage, PlatformProvider
 from pixi.model.enums import ChatType, Messages, Platform
 from pixi.model.platform import PlatformEnvironment, PlatformMessageAuthor
 
+SUPPORTED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
+
+SUPPORTED_AUDIO_TYPES = {
+    "audio/mp3",
+    "audio/aac",
+    "audio/ogg",
+    "audio/flac",
+    "audio/opus",
+    "audio/wav",
+}
+
 
 @dataclass(frozen=True)
 class TelegramMessage(PlatformMessage):
@@ -103,12 +114,31 @@ class TelegramMessage(PlatformMessage):
             ChatAction.TYPING, message_thread_id=self.reply_thread_id
         )
 
+    async def has_media(self) -> bool:
+        if self.media_cache is None:
+            return False
+        origin = self.origin
+
+        if (
+            origin.photo
+            or (origin.audio and origin.audio.mime_type in SUPPORTED_AUDIO_TYPES)
+            or origin.sticker
+            or (
+                origin.document
+                and origin.document.mime_type
+                and origin.document.mime_type
+                in (SUPPORTED_AUDIO_TYPES | SUPPORTED_IMAGE_TYPES)
+            )
+        ):
+            return True
+
+        return False
+
     async def fetch_images(self) -> list[bytes]:
         if self.media_cache is None:
             return []
         origin = self.origin
 
-        supported_image_types = {"image/jpeg", "image/png", "image/webp"}
         attachments = []
         # Telegram sends images as 'photo' (list of sizes), 'document' (if sent as file),
         # or as a 'sticker' (WebP/GIF, which ffmpeg converts to JPEG like any other input).
@@ -118,14 +148,14 @@ class TelegramMessage(PlatformMessage):
             photo = origin.photo[-1]
             file = await photo.get_file()
             image_bytes = await file.download_as_bytearray()
-        elif origin.sticker is not None:
+        elif origin.sticker:
             # Stickers are WebP/GIF; download the highest resolution file.
             file = await origin.sticker.get_file()
             image_bytes = await file.download_as_bytearray()
         elif (
             origin.document
             and origin.document.mime_type
-            and origin.document.mime_type in supported_image_types
+            and origin.document.mime_type in SUPPORTED_IMAGE_TYPES
         ):
             file = await origin.document.get_file()
             image_bytes = await file.download_as_bytearray()
@@ -138,42 +168,15 @@ class TelegramMessage(PlatformMessage):
             return []
         origin = self.origin
 
-        supported_mime_types = {
-            "audio/mp3",
-            "audio/aac",
-            "audio/ogg",
-            "audio/flac",
-            "audio/opus",
-        }
-        supported_extensions = {
-            ".mp3",
-            ".aac",
-            ".ogg",
-            ".flac",
-            ".opus",
-            ".wav",
-            ".webm",
-            ".m4a",
-        }
         attachments = []
         audio_bytes = None
-        if origin.audio and origin.audio.mime_type in supported_mime_types:
+        if origin.audio and origin.audio.mime_type in SUPPORTED_AUDIO_TYPES:
             file = await origin.audio.get_file()
             audio_bytes = await file.download_as_bytearray()
         elif (
             origin.document
             and origin.document.mime_type
-            and origin.document.mime_type in supported_mime_types
-        ):
-            file = await origin.document.get_file()
-            audio_bytes = await file.download_as_bytearray()
-        elif (
-            origin.document
-            and origin.document.file_name
-            and any(
-                origin.document.file_name.lower().endswith(ext)
-                for ext in supported_extensions
-            )
+            and origin.document.mime_type in SUPPORTED_AUDIO_TYPES
         ):
             file = await origin.document.get_file()
             audio_bytes = await file.download_as_bytearray()
