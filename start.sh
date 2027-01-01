@@ -17,6 +17,26 @@ args=(
     --mediawiki-wikis minecraft=https://minecraft.wiki/ wikipedia=https://www.wikipedia.org/w/
 )
 
+# Fetch external addons into the runtime addons directory.
+# Set PIXI_ADDONS_REPO to a git URL (e.g. https://github.com/you/my-addons.git);
+# optionally set PIXI_ADDONS_REPO_BRANCH and PIXI_ADDONS_REPO_USER / _TOKEN
+# for private repositories.
+if [[ -n "${PIXI_ADDONS_REPO:-}" ]]; then
+    repo_url="${PIXI_ADDONS_REPO}"
+    if [[ -n "${PIXI_ADDONS_REPO_TOKEN:-}" ]]; then
+        repo_url="${repo_url//https:\/\//https:\/\/${PIXI_ADDONS_REPO_USER:-git}:${PIXI_ADDONS_REPO_TOKEN}@}"
+    fi
+    tmp_dir="$(mktemp -d)"
+    mkdir -p "${HOME}/.pixi/addons/"
+    git clone --depth 1 -b "${PIXI_ADDONS_REPO_BRANCH:-main}" "$repo_url" "$tmp_dir"
+    for addon in "$tmp_dir"/*_addon; do
+        if [[ -d "$addon" ]]; then
+            cp -r "$addon" "${HOME}/.pixi/addons/"
+        fi
+    done
+    rm -rf "$tmp_dir"
+fi
+
 if [[ -n "${PIXI_MODEL:-}" ]]; then
     args+=(--model "$PIXI_MODEL")
 fi

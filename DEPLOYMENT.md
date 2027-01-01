@@ -36,6 +36,25 @@ setting, variables, and bot token. The `telegram` polling and `discord` targets
 are outbound workers without a public domain or HTTP port. The
 `telegram-webhook` target requires a public HTTPS domain.
 
+## Loading addons from an external repository
+
+The `AddonManager` loads every `*_addon` directory from the runtime path
+`~/.pixi/addons/`. That path is not part of the build, so an addon in a
+separate repository needs to be fetched at startup. Set these Railway
+variables:
+
+| Variable | Description |
+| --- | --- |
+| `PIXI_ADDONS_REPO` | Git URL of the addon repository (e.g. `https://github.com/you/my-addons.git`) |
+| `PIXI_ADDONS_REPO_BRANCH` | Branch to fetch (default: `main`) |
+| `PIXI_ADDONS_REPO_USER` | Username for private repositories (default: `git`) |
+| `PIXI_ADDONS_REPO_TOKEN` | Token for private repositories |
+
+When the container starts, `start.sh` clones that repository into a temporary
+directory and copies each `*_addon` folder into `~/.pixi/addons/`, where
+the bot picks them up on startup. The addon folders must contain an
+`__init__.py` with a `register(bot, logger)` function.
+
 The Dockerfile builds one bot container; databases are separate services. Railway
 can import a Compose file through the project canvas, but it maps entries to
 Railway services rather than running `docker compose` on deployments. The
