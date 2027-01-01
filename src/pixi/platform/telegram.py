@@ -247,18 +247,19 @@ class TelegramProvider(PlatformProvider):
         self.forum_topics: dict[int, dict[int, str]] = {}
 
     async def start_async(self):
-        """Start the Telegram application and selected update transport."""
+        """Start the Telegram bot asynchronously."""
         await self.application.initialize()
         self._register_forum_topic_tracking()
         await self.application.start()
-        await self._start_updates()
-        self._ready.set()
-        await asyncio.Future()  # Remain alive until cancelled.
 
-    async def _start_updates(self):
         updater = self.application.updater
         assert updater is not None
         await updater.start_polling()
+
+        # TODO: here we just assume that the bot is ready after starting the updater,
+        # but we should ideally check if the bot is actually connected and ready to receive messages.
+        self._ready.set()
+        await asyncio.Future()  # Remain alive until cancelled.
 
     async def close_async(self):
         """Close the Telegram bot asynchronously."""

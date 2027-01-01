@@ -16,10 +16,9 @@ Create a Railway service from this repository. Railway detects the root
 
 | Bot image | `PIXI_EXTRAS` | `PIXI_PLATFORM` |
 | --- | --- | --- |
-| All platform targets and optional integrations | Unset (installs all extras) | `telegram`, `telegram-webhook`, or `discord` |
-| Telegram polling | `telegram kiwix sql redis` | `telegram` |
-| Telegram webhooks | `telegram-webhook kiwix sql redis` | `telegram-webhook` |
-| Discord | `discord kiwix sql redis` | `discord` |
+| Both platform SDKs and all optional integrations | Unset (installs all extras) | `telegram` or `discord` |
+| Telegram only | `telegram kiwix sql redis` | `telegram` |
+| Discord only | `discord kiwix sql redis` | `discord` |
 
 For a Redis-only image, use `telegram redis` or `discord redis` as described in
 [Redis-only deployment](#redis-only-deployment).
@@ -30,11 +29,10 @@ start command unset to use the Dockerfile's `CMD`. Add `PIXI_MODEL`,
 as Railway variables. `PIXI_EMBEDDING_MODEL` and `PIXI_EXTRA_ARGS` are optional;
 no `.env` file is required inside the image.
 
-To run different bot accounts or platforms, create **separate Railway services
-pointing at the same repository and branch**, each with its own extras, platform
-setting, variables, and bot token. The `telegram` polling and `discord` targets
-are outbound workers without a public domain or HTTP port. The
-`telegram-webhook` target requires a public HTTPS domain.
+To run both platforms, create **two Railway services pointing at the same
+repository and branch**, each with its own extras, platform setting, variables,
+and bot token. These are outbound bot workers; they do not need a public domain
+or HTTP port.
 
 ## Loading addons from an external repository
 
@@ -62,61 +60,6 @@ repository's Compose profiles are for local use; configure each Railway service
 with its own `PIXI_EXTRAS` and `PIXI_PLATFORM`.
 See Railway's [Dockerfile selection](https://docs.railway.com/builds/dockerfiles)
 and [Compose deployment guide](https://docs.railway.com/guides/docker-compose).
-
-## Telegram webhooks and Serverless sleep
-
-Telegram can deliver each incoming message to an HTTPS endpoint. Railway can
-use that incoming request to wake a sleeping service, so this target does not
-need a continuously running polling connection.
-
-1. Create one service from this repository and generate a public Railway domain
-   under **Settings → Networking**.
-2. Set these variables on the bot service:
-
-   | Variable | Value |
-   | --- | --- |
-   | `PIXI_EXTRAS` | `telegram-webhook` (add `redis` or `sql` if selected for storage) |
-   | `PIXI_PLATFORM` | `telegram-webhook` |
-   | `PIXI_MODEL` | Your API model ID |
-   | `OPENAI_API_KEY` | Your model provider's API key |
-   | `TELEGRAM_BOT_TOKEN` | Your bot token |
-   | `TELEGRAM_WEBHOOK_URL` | `https://YOUR-DOMAIN.up.railway.app/telegram/webhook` |
-   | `TELEGRAM_WEBHOOK_SECRET` | A private random secret |
-
-   Generate the secret with
-   `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
-   Configure persistent history/cache storage through `PIXI_EXTRA_ARGS` and
-   the corresponding storage URL variables as described below.
-3. Leave the start command unset and deploy. Pixi listens on `0.0.0.0:$PORT`,
-   defaulting to `8080` when `PORT` is absent. Configure the public domain to
-   forward to that port. Railway provides public HTTPS; Pixi serves plain HTTP
-   inside the container. Do not configure an HTTP healthcheck against `/`:
-   the listener serves the authenticated webhook path, not a health endpoint.
-4. Send `/start` to the bot, then a normal message, and confirm both replies.
-   Do not run another polling or webhook service with the same bot token.
-5. To permit idle shutdown, enable **Settings → Deploy → Serverless** and
-   redeploy. Telegram's webhook request can wake the service. Pixi keeps the
-   webhook registered when the process shuts down.
-
-Railway detects inactivity from network traffic and documents a sleep delay of
-roughly 5–10 minutes after outbound traffic stops. Database connections, addons,
-or other background requests can keep a service awake. A cold start adds latency
-and its first request may return HTTP 502; Telegram retries unsuccessful
-deliveries. Verify a full idle → sleep → message → reply cycle on your service.
-See [Railway Serverless](https://docs.railway.com/deployments/serverless) and
-[Telegram webhook delivery](https://core.telegram.org/bots/api#setwebhook).
-
-The SDK acknowledges webhook deliveries when it adds them to an in-memory
-queue, not after processing completes. A process stop can lose acknowledged
-queued or in-progress work, and retried updates can produce duplicate processing.
-Schedules and other in-memory conversation settings are not persisted and
-cannot wake a sleeping service. Disable Serverless if you require uninterrupted
-in-process schedules or cannot accept those delivery limitations.
-
-Message history must use a persistent volume or external SQL/Redis storage to
-survive replacement containers. For polling Telegram and ordinary Discord
-message delivery, disable Serverless: these transports have no incoming HTTP
-request that can wake them after their platform connection is gone.
 
 ## Logs
 

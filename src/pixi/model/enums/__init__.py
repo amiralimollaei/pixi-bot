@@ -6,7 +6,6 @@ from pixi.model.enums.messages import Messages
 class Platform(StrEnum):
     DISCORD = "discord"
     TELEGRAM = "telegram"
-    TELEGRAM_WEBHOOK = "telegram-webhook"
 
 
 class ChatRole(StrEnum):

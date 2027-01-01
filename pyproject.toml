@@ -28,9 +28,6 @@ media = [
 telegram = [
   "python-telegram-bot>=22.0",
 ]
-telegram-webhook = [
-  "python-telegram-bot[webhooks]>=22.0",
-]
 discord = ["discord-py>=2.6"]
 
 [tool.uv]
