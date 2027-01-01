@@ -187,6 +187,34 @@ class AsyncChatClient:
         with closing(self.iter_messages(start=count - 1, stop=count)) as messages:
             return next(messages, None)
 
+    def last_message_id(self) -> int | None:
+        """Return the platform message id of the most recent history entry.
+
+        Returns :obj:`None` when there is no history or the most recent
+        entry has no recorded id.
+        """
+        last = self.last_message
+        return last.message_id if last is not None else None
+
+    def get_message_by_id(self, message_id: int) -> ChatMessage | None:
+        """Find the history entry that was built from a platform message.
+
+        Searches newest-first through pending branches and persisted
+        history, returning the first entry whose ``message_id`` matches.
+        Returns :obj:`None` when no entry carries that id, including when
+        the history was restored from a database written before message ids
+        were tracked.
+        """
+        with closing(self.iter_messages(reverse=True)) as messages:
+            for message in messages:
+                if message.message_id is not None and message.message_id == message_id:
+                    return message
+        return None
+
+    def has_message_id(self, message_id: int) -> bool:
+        """Return :obj:`True` if any history entry was built from ``message_id``."""
+        return self.get_message_by_id(message_id) is not None
+
     def add_tool(self, tool: AsyncTool):
         self.tool_manager.add_tool(tool)
 
