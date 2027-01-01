@@ -29,7 +29,8 @@ if [[ -n "${PIXI_ADDONS_REPO:-}" ]]; then
     tmp_dir="$(mktemp -d)"
     mkdir -p "${HOME}/.pixi/addons/"
     git clone --depth 1 -b "${PIXI_ADDONS_REPO_BRANCH:-main}" "$repo_url" "$tmp_dir"
-    for addon in "$tmp_dir"/*_addon; do
+    # Search recursively so nested paths like addons/notifications_addon work.
+    for addon in $(find "$tmp_dir" -type d -name "*_addon"); do
         if [[ -d "$addon" ]]; then
             cp -r "$addon" "${HOME}/.pixi/addons/"
         fi
